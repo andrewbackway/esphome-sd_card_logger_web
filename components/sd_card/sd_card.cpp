@@ -43,7 +43,7 @@ void SdCard::setup() {
       .format_if_mount_failed = false, .max_files = 5, .allocation_unit_size = 16 * 1024};
 
   sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-  host.timeout_ms = 3000; 
+  host.command_timeout_ms = 3000;
   host.max_freq_khz = 5000;  // temp testing for larger SD cards
   sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
 
@@ -582,7 +582,8 @@ MemoryUnits memory_unit_from_size(size_t size) {
 std::string format_size(size_t size) {
   MemoryUnits unit = memory_unit_from_size(size);
   char buffer[32];
-  snprintf(buffer, sizeof(buffer), "%.2f %s", convertBytes(size, unit), memory_unit_to_string(unit).c_str());
+  snprintf(buffer, sizeof(buffer), "%.2f %s", static_cast<double>(convertBytes(size, unit)),
+           memory_unit_to_string(unit).c_str());
   return std::string(buffer);
 }
 

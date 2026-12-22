@@ -1,6 +1,7 @@
 #include "sd_logger.h"
 
 #include <cerrno>
+#include <cinttypes>
 #include <cstring>
 #include <cstdio>
 #include <ctime>
@@ -46,7 +47,7 @@ static void catalog_scan_recover(const char *cat_path) {
   uint32_t idx = 0;
   while (fread(&rec, sizeof(rec), 1, f) == 1) {
     if (rec.status == CATALOG_STATUS_OPEN) {
-      ESP_LOGW(TAG, "Power-loss: record %u OPEN -> CORRUPT (%s)", idx, rec.filename);
+      ESP_LOGW(TAG, "Power-loss: record %" PRIu32 " OPEN -> CORRUPT (%s)", idx, rec.filename);
       rec.status = CATALOG_STATUS_CORRUPT;
       fseek(f, static_cast<long>(idx) * static_cast<long>(sizeof(CatalogRecord)), SEEK_SET);
       fwrite(&rec, sizeof(rec), 1, f);
@@ -215,7 +216,7 @@ void SdLogger::loop() {
 
     // Build the CSV row: timestamp,val1,val2,...
     char row[LOG_PACKET_ROW_LEN];
-    int  pos = snprintf(row, sizeof(row), "%u", ts);
+    int  pos = snprintf(row, sizeof(row), "%" PRIu32, ts);
 
     for (const auto &slot : entry.config.slots) {
       if (pos >= static_cast<int>(sizeof(row)) - 2) break;  // guard overflow
@@ -373,7 +374,7 @@ void SdLogger::task_logging_entry_(void *param) {
                  cfg->subdir.c_str(), cfg->file_prefix.c_str(), y, m, d);
       } else {
         // SIZE rotation: use creation epoch as unique suffix
-        snprintf(rel_path, sizeof(rel_path), "/%s/%s_%u.csv",
+        snprintf(rel_path, sizeof(rel_path), "/%s/%s_%" PRIu32 ".csv",
                  cfg->subdir.c_str(), cfg->file_prefix.c_str(), pkt.timestamp);
       }
 
