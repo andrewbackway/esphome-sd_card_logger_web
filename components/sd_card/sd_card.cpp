@@ -1,6 +1,7 @@
 #include "sd_card.h"
 
 #include <algorithm>
+#include <cinttypes>
 #include <memory>
 #include "math.h"
 #include "esphome/core/hal.h"
@@ -261,7 +262,7 @@ std::vector<uint8_t> SdCard::read_file(const char *path) {
   
   fclose(file);
   
-  ESP_LOGI(TAG, "read_file: Successfully read %u bytes from '%s'. Free heap now: %u", 
+  ESP_LOGI(TAG, "read_file: Successfully read %u bytes from '%s'. Free heap now: %" PRIu32,
            len, path, esp_get_free_heap_size());
 
   return res;

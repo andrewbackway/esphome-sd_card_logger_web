@@ -1,5 +1,6 @@
 #include "webserver_sd.h"
 
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
@@ -139,8 +140,9 @@ SDFileServer::SDFileServer(web_server_base::WebServerBase* base)
 void SDFileServer::setup() { this->base_->add_handler(this); }
 
 void SDFileServer::dump_config() {
+  std::array<char, network::USE_ADDRESS_BUFFER_SIZE> address_buffer{};
   ESP_LOGCONFIG(TAG, "Webserver SD:");
-  ESP_LOGCONFIG(TAG, "  Address: %s:%u", network::get_use_address(),
+  ESP_LOGCONFIG(TAG, "  Address: %s:%u", network::get_use_address_to(address_buffer),
                 this->base_->get_port());
   ESP_LOGCONFIG(TAG, "  Url Prefix: %s", this->url_prefix_.c_str());
   ESP_LOGCONFIG(TAG, "  Root Path: %s", this->sd_path_.c_str());
@@ -153,14 +155,13 @@ void SDFileServer::dump_config() {
 
 bool SDFileServer::canHandle(AsyncWebServerRequest* request) const {
   char url_buf[AsyncWebServerRequest::URL_BUF_SIZE];
-  return str_startswith(std::string(request->url_to(url_buf)),
-                        this->build_prefix());
+  return std::string(request->url_to(url_buf)).find(this->build_prefix()) == 0;
 }
 
 void SDFileServer::handleRequest(AsyncWebServerRequest* request) {
   char url_buf[AsyncWebServerRequest::URL_BUF_SIZE];
   std::string url = std::string(request->url_to(url_buf));
-  if (!str_startswith(url, this->build_prefix()))
+  if (url.find(this->build_prefix()) != 0)
     return;
 
   auto method = request->method();
@@ -487,7 +488,7 @@ std::string Path::join(const std::string& first, const std::string& second) {
 }
 
 std::string Path::remove_root_path(std::string path, const std::string& root) {
-  if (!str_startswith(path, root)) return path;
+  if (path.find(root) != 0) return path;
   if (path.size() == root.size() || path.size() < 2) return "/";
   return path.erase(0, root.size());
 }
