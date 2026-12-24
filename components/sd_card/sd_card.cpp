@@ -164,7 +164,7 @@ void SdCard::append_file(const char *path, const uint8_t *buffer, size_t len) {
   this->write_file(path, buffer, len, "a");
 }
 
-bool SdCard::create_directory(const char *path) {
+bool SdCard::create_directory(const char *path, bool refresh_sensors) {
   ESP_LOGV(TAG, "Create directory: %s", path);
   std::string fatfs_path = "0:" + std::string(path);
   FRESULT res = f_mkdir(fatfs_path.c_str());
@@ -172,7 +172,8 @@ bool SdCard::create_directory(const char *path) {
     ESP_LOGE(TAG, "Failed to create directory '%s': FATFS error %d", path, (int)res);
     return false;
   }
-  this->update_sensors();
+  if (refresh_sensors)
+    this->update_sensors();
   return true;
 }
 

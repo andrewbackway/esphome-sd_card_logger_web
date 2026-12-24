@@ -60,7 +60,7 @@ class SdCard : public Component {
   void append_file(const char *path, const uint8_t *buffer, size_t len);
   bool delete_file(const char *path);
   bool delete_file(std::string const &path);
-  bool create_directory(const char *path);
+  bool create_directory(const char *path, bool refresh_sensors = true);
   bool remove_directory(const char *path);
   std::vector<uint8_t> read_file(char const *path);
   std::vector<uint8_t> read_file(std::string const &path);

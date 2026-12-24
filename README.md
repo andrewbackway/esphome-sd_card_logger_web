@@ -9,6 +9,7 @@ The `sd_logger` component uses a **producer-consumer architecture** to protect y
 
 * **Zero-Wait Sampling:** Sensors are sampled at your defined `log_interval`, batched into a CSV row, and instantly pushed to a **FreeRTOS queue**. 
 * **Background I/O:** A dedicated task handles the slow process of writing to the SD card. This ensures that even during a slow "sync" operation on the card, your sensors, pulse counters, and network tasks remain responsive.
+* **Startup:** Catalog recovery and directory creation also run in the background. Logging waits until initialization completes; a stall lasting 30 seconds is reported as an error.
 * **Wear Leveling:** By batching physical disk commits via `fsync_interval`, the component reduces the overhead and wear associated with frequent small writes.
 
 ---

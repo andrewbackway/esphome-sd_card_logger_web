@@ -9,6 +9,7 @@
 #include "../sd_card/sd_card.h"
 #include <functional>
 
+#include <atomic>
 #include <vector>
 #include <string>
 
@@ -145,6 +146,7 @@ class SdLogger : public Component {
  protected:
   // ── Helpers ──────────────────────────────────────────────────────────────────
   bool time_valid_() const;
+  bool initialize_storage_();
   void publish_sync_online_(bool v);
   void publish_sync_backlog_(bool v);
 
@@ -153,7 +155,7 @@ class SdLogger : public Component {
   static void task_upload_entry_(void *param);  // Phase 5: catalog walk + HTTP PUT
 
   // ── Directory helper ─────────────────────────────────────────────────────────
-  void make_dirs_(const std::string &rel_path);  // recursive mkdir via sd_card_
+  bool make_dirs_(const std::string &rel_path, bool &created);
 
   // ── HTTP helpers (retained; used by upload task in Phase 5) ──────────────────
   bool http_request_(const char *url,
@@ -175,6 +177,12 @@ class SdLogger : public Component {
   QueueHandle_t log_queue_{nullptr};
   TaskHandle_t  task_logging_{nullptr};
   TaskHandle_t  task_upload_{nullptr};
+  enum class StartupState : uint8_t { STARTING, READY, FAILED };
+  std::atomic<StartupState> startup_state_{StartupState::STARTING};
+  uint32_t      startup_started_ms_{0};
+  bool          startup_reported_{false};
+  bool          startup_timeout_reported_{false};
+  bool          startup_created_dirs_{false};
   uint8_t       queue_size_{50};
   uint8_t       task_priority_{1};
   uint32_t      fsync_interval_ms_{30000};  // ms between fsync calls per file

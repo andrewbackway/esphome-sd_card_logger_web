@@ -40,23 +40,38 @@ static uint32_t epoch_to_ymd_u32(uint32_t ts) {
 // -- Catalog helpers ----------------------------------------------------------
 
 // Scan catalog.bin on boot; any OPEN record -> CORRUPT (power-loss recovery).
-static void catalog_scan_recover(const char *cat_path) {
+static bool catalog_scan_recover(const char *cat_path) {
   FILE *f = fopen(cat_path, "r+b");
-  if (!f) return;  // first boot -- catalog does not exist yet
+  if (!f) {
+    if (errno == ENOENT) return true;
+    ESP_LOGE(TAG, "Cannot open catalog for recovery: %s", strerror(errno));
+    return false;
+  }
   CatalogRecord rec;
   uint32_t idx = 0;
+  bool ok = true;
   while (fread(&rec, sizeof(rec), 1, f) == 1) {
     if (rec.status == CATALOG_STATUS_OPEN) {
-      ESP_LOGW(TAG, "Power-loss: record %" PRIu32 " OPEN -> CORRUPT (%s)", idx, rec.filename);
+      ESP_LOGW(TAG, "Power-loss: record %" PRIu32 " OPEN -> CORRUPT (%.32s)", idx, rec.filename);
       rec.status = CATALOG_STATUS_CORRUPT;
-      fseek(f, static_cast<long>(idx) * static_cast<long>(sizeof(CatalogRecord)), SEEK_SET);
-      fwrite(&rec, sizeof(rec), 1, f);
-      fflush(f);
-      fsync(fileno(f));
+      if (fseek(f, static_cast<long>(idx) * static_cast<long>(sizeof(CatalogRecord)), SEEK_SET) != 0 ||
+          fwrite(&rec, sizeof(rec), 1, f) != 1 || fflush(f) != 0 || fsync(fileno(f)) != 0) {
+        ESP_LOGE(TAG, "Failed to recover catalog record %" PRIu32 ": %s", idx, strerror(errno));
+        ok = false;
+        break;
+      }
     }
     ++idx;
   }
-  fclose(f);
+  if (ferror(f)) {
+    ESP_LOGE(TAG, "Failed to read catalog: %s", strerror(errno));
+    ok = false;
+  }
+  if (fclose(f) != 0) {
+    ESP_LOGE(TAG, "Failed to close catalog: %s", strerror(errno));
+    ok = false;
+  }
+  return ok;
 }
 
 // Append a new OPEN record.  Returns byte offset of the new record, or -1.
@@ -115,21 +130,29 @@ static void catalog_update_closed(const char *cat_path, long offset, uint32_t fi
 // rel_path must be like "logs" or "logs/vehicle" (no leading slash, no
 // /sdcard prefix).  Uses sd_card_->create_directory() which calls f_mkdir
 // directly, bypassing the broken POSIX mkdir stub on this toolchain.
-void SdLogger::make_dirs_(const std::string &rel_path) {
+bool SdLogger::make_dirs_(const std::string &rel_path, bool &created) {
   // Walk each slash-separated prefix and create it if it doesn't exist.
   std::string::size_type pos = 0;
   while (pos != std::string::npos) {
     pos = rel_path.find('/', pos + 1);
     std::string part = "/" + rel_path.substr(0, pos == std::string::npos ? rel_path.size() : pos);
     if (!this->sd_card_->is_directory(part)) {
-      this->sd_card_->create_directory(part.c_str());
+      if (!this->sd_card_->create_directory(part.c_str(), false))
+        return false;
+      created = true;
     }
   }
+  return true;
 }
 
 // -- ESPHome lifecycle --------------------------------------------------------
 
 void SdLogger::setup() {
+  if (!this->sd_card_ || this->sd_card_->is_failed()) {
+    ESP_LOGE(TAG, "SD card is unavailable");
+    this->mark_failed();
+    return;
+  }
   this->log_queue_ = xQueueCreate(this->queue_size_, sizeof(LogPacket));
   if (!this->log_queue_) {
     ESP_LOGE(TAG, "Failed to create log queue (size=%u)", this->queue_size_);
@@ -137,14 +160,8 @@ void SdLogger::setup() {
     return;
   }
 
-  if (this->sd_card_) {
-    std::string cat_path = this->sd_card_->build_path(CATALOG_REL);
-    catalog_scan_recover(cat_path.c_str());
-
-    // Create base log directory
-    make_dirs_(this->path_);
-
-    // Per-log: compute subdir, create it, auto-generate header
+  {
+    // Per-log: compute subdir and auto-generate header before starting the task.
     for (auto &entry : this->logs_) {
       // Build subdir: path/folder or just path if folder is empty
       if (entry.config.folder.empty()) {
@@ -152,9 +169,6 @@ void SdLogger::setup() {
       } else {
         entry.config.subdir = this->path_ + "/" + entry.config.folder;
       }
-      make_dirs_(entry.config.subdir);
-      ESP_LOGI(TAG, "Log '%s' -> /%s", entry.config.file_prefix.c_str(), entry.config.subdir.c_str());
-
       // Auto-generate header if blank
       if (entry.config.header.empty()) {
         std::string h = "timestamp";
@@ -172,6 +186,7 @@ void SdLogger::setup() {
     }
   }
 
+  this->startup_started_ms_ = millis();
   BaseType_t ret = xTaskCreatePinnedToCore(
       task_logging_entry_,
       TASK_LOG_NAME,
@@ -186,14 +201,36 @@ void SdLogger::setup() {
     return;
   }
 
-  ESP_LOGI(TAG, "SdLogger ready -- %u logs, queue %u packets, task prio %u",
-           this->logs_.size(), this->queue_size_, this->task_priority_);
+  ESP_LOGI(TAG, "Starting SD logger storage initialization");
 }
 
 void SdLogger::loop() {
   if (!this->log_queue_) return;
 
   const uint32_t now_ms = millis();
+  const StartupState startup_state = this->startup_state_.load();
+  if (startup_state == StartupState::FAILED) {
+    ESP_LOGE(TAG, "SD logger storage initialization failed");
+    this->mark_failed();
+    return;
+  }
+  if (startup_state == StartupState::STARTING) {
+    if (!this->startup_timeout_reported_ && now_ms - this->startup_started_ms_ >= 30000) {
+      ESP_LOGE(TAG, "SD logger storage initialization is still blocked after 30 seconds");
+      this->status_set_error();
+      this->startup_timeout_reported_ = true;
+    }
+    return;
+  }
+  if (!this->startup_reported_) {
+    this->startup_reported_ = true;
+    if (this->startup_timeout_reported_)
+      this->status_clear_error();
+    if (this->startup_created_dirs_)
+      this->sd_card_->update_sensors();
+    ESP_LOGI(TAG, "SdLogger ready -- %u logs, queue %u packets, task prio %u",
+             this->logs_.size(), this->queue_size_, this->task_priority_);
+  }
 
   // Avoid the RTC read entirely when no log is due
   bool any_due = false;
@@ -309,15 +346,36 @@ void SdLogger::publish_sync_backlog_(bool v) {
 
 // -- FreeRTOS CSV logging task -----------------------------------------------
 
+bool SdLogger::initialize_storage_() {
+  const std::string cat_path = this->sd_card_->build_path(CATALOG_REL);
+  bool created = false;
+  if (!catalog_scan_recover(cat_path.c_str()) || !this->make_dirs_(this->path_, created))
+    return false;
+  for (const auto &entry : this->logs_) {
+    if (!this->make_dirs_(entry.config.subdir, created))
+      return false;
+    ESP_LOGI(TAG, "Log '%s' -> /%s", entry.config.file_prefix.c_str(), entry.config.subdir.c_str());
+  }
+  this->startup_created_dirs_ = created;
+  return true;
+}
+
 void SdLogger::task_logging_entry_(void *param) {
   SdLogger *self = static_cast<SdLogger *>(param);
+
+  if (!self->initialize_storage_()) {
+    self->startup_state_.store(StartupState::FAILED);
+    vTaskDelete(nullptr);
+    return;
+  }
+  self->startup_state_.store(StartupState::READY);
 
   // Build prefix -> LogConfig lookup (read-only after setup, no lock needed)
   std::map<std::string, const LogConfig *> sink_map;
   for (const auto &entry : self->logs_) {
     sink_map[entry.config.file_prefix] = &entry.config;
   }
-  
+
   const std::string cat_path = self->sd_card_->build_path(CATALOG_REL);
 
   // Per-prefix open file context (task-local, no sharing with other tasks)
